@@ -1,0 +1,75 @@
+name: Build Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager \
+            "platforms;android-36" \
+            "platforms;android-37" \
+            "build-tools;36.0.0" \
+            "ndk;29.0.14206865" \
+            "cmake;4.0.0"
+
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
+
+      - name: Prepare API keys and temporary signing key
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_HASH: ${{ secrets.APP_HASH }}
+        run: |
+          set -euo pipefail
+          test -n "$APP_ID" || { echo "GitHub Secret APP_ID is required"; exit 1; }
+          test -n "$APP_HASH" || { echo "GitHub Secret APP_HASH is required"; exit 1; }
+
+          signing_password="$(openssl rand -hex 32)"
+          printf 'APP_ID = %s\nAPP_HASH = "%s"\nMAPS_V2_API = ""\n\nSIGNING_KEY_PASSWORD = %s\nSIGNING_KEY_ALIAS = exteraGram\nSIGNING_KEY_STORE_PASSWORD = %s\n' \
+            "$APP_ID" "$APP_HASH" "$signing_password" "$signing_password" > API_KEYS
+
+          keytool -genkeypair \
+            -keystore TMessagesProj/config/exteraGram.jks \
+            -storetype JKS \
+            -storepass "$signing_password" \
+            -keypass "$signing_password" \
+            -alias exteraGram \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=exteraGram, OU=Android, O=GitHub Actions, C=US"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build lite arm64 debug APK
+        run: ./gradlew :TMessagesProj:assembleLiteArm64Debug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: exteraGram-lite-arm64-debug
+          path: TMessagesProj/build/outputs/apk/lite/arm64/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
